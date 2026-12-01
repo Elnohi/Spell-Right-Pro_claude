@@ -641,6 +641,24 @@ app.post("/api/stripe-webhook", async (req, res) => {
       </div>`,
       `Subscription cancelled: ${email} (${reason}). Access continues until current period ends.`
     );
+
+    // Confirm the cancellation to the customer (best-effort; never blocks the webhook response)
+    if (transporter && email) {
+      transporter.sendMail({
+        from:    'SpellRightPro <spellrightpro@gmail.com>',
+        to:      email,
+        subject: 'SpellRightPro — your subscription has been cancelled',
+        html: `<div style="font-family:'DM Sans',Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#444;line-height:1.6;">
+          <h2 style="color:#7b2ff7;">Your subscription has been cancelled</h2>
+          <p>Hi, this confirms that your SpellRightPro Premium subscription has been cancelled. You will not be charged again.</p>
+          <p>Any time you have already paid for stays available until your current Premium period ends, after which your account returns to the free plan. Your progress and word lists are kept.</p>
+          <p>If this was a mistake, or you'd like to share why you cancelled, just reply to this email or visit <a href="${SITE}/contact" style="color:#7b2ff7;">spellrightpro.org/contact</a>.</p>
+          <p style="color:#888;font-size:0.82rem;margin-top:24px;">SpellRightPro · ${SITE}</p>
+        </div>`,
+        text: `Your SpellRightPro Premium subscription has been cancelled and you will not be charged again.\nTime you have already paid for stays available until your current Premium period ends, then your account returns to the free plan.\nQuestions? Reply to this email or visit ${SITE}/contact`
+      }).then(() => console.log(`📧 Cancellation confirmation sent to ${email}`))
+        .catch(e => console.error('Cancellation email failed:', e.message));
+    }
   }
 
   res.json({ received: true });
