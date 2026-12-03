@@ -5,6 +5,11 @@
   <meta name="color-scheme" content="light"/>
   <meta name="theme-color" content="#7b2ff7"/>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/assets/logo.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="SpellRightPro" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
 
   <title>Premium Trainer — SpellRightPro</title>
   <meta name="description" content="Your premium SpellRightPro practice — School, OET Medical, and Spelling Bee with unlimited words and full progress tracking." />
@@ -1416,6 +1421,7 @@
 
 
 <!-- ── Service Worker registration + update handling — see /js/sw-register.js ── -->
-<script src="/js/sw-register.js"></script>
+<script src="/js/ios-install-hint.js" defer></script>
+  <script src="/js/sw-register.js"></script>
 </body>
 </html>
