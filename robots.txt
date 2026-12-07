@@ -4,6 +4,7 @@ Disallow: /admin
 Disallow: /social-posts
 Disallow: /admin/
 Disallow: /private/
+Disallow: /api/
 Disallow: /thank-you.html
 Disallow: /cancel.html
 Disallow: /contact-success.html
