@@ -1066,6 +1066,14 @@ const LEAD_AUDIENCES = {
   bee:    { label: "Spelling Bee", url: SITE + "/freemium-bee",    subject: "Your free Spelling Bee practice is saved" }
 };
 
+// School-issued student mailboxes (e.g. name@vbstudents.com, x@student.school.edu, *.k12.xx.us) are usually
+// children's accounts, and many districts block ALL external mail to them, so every message we send
+// bounces. We still save the lead (practice works as normal) but send no marketing email to these addresses.
+function isSchoolStudentEmail(email) {
+  const domain = String(email || "").toLowerCase().split("@")[1] || "";
+  return /student/.test(domain) || /(^|\.)k12\./.test(domain);
+}
+
 app.post("/api/save-lead", async (req, res) => {
   const email    = String((req.body && req.body.email) || "").trim().toLowerCase();
   const audience = String((req.body && req.body.audience) || "oet").trim().toLowerCase();
@@ -1093,6 +1101,12 @@ app.post("/api/save-lead", async (req, res) => {
     });
     console.log(`✅ Lead saved: ${email} (${audience})`);
 
+    if (isSchoolStudentEmail(email)) {
+      await ref.update({ emailSkipped: "school_student_domain" }).catch(() => {});
+      console.log(`📭 Lead email skipped (school student domain): ${email}`);
+      return res.json({ ok: true });
+    }
+
     if (transporter) {
       try {
         await transporter.sendMail({
@@ -1111,6 +1125,8 @@ app.post("/api/save-lead", async (req, res) => {
         await ref.update({ emailSent: true });
       } catch (mailErr) {
         console.error("Lead welcome email failed:", mailErr.message);
+        // Remember the failure so the nurture sequence does not keep emailing an address that rejects us.
+        await ref.update({ emailFailed: true }).catch(() => {});
       }
     }
     res.json({ ok: true });
@@ -1141,6 +1157,8 @@ app.post('/api/email/nurture', async (req, res) => {
     for (const doc of leadsSnap.docs) {
       const lead = doc.data();
       if (!lead.email || !lead.signedUpAt) continue;
+      // Never keep emailing an address that rejected us, or a school-issued student mailbox.
+      if (lead.emailFailed || lead.emailSkipped || isSchoolStudentEmail(lead.email)) continue;
 
       const signedUp = lead.signedUpAt.toDate();
       const daysSince = Math.floor((now - signedUp) / 86400000);
