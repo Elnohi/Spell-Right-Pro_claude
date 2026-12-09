@@ -9,7 +9,20 @@
 //        → approve: adds words to oetConfig/wordList, marks submission approved
 //        → reject: marks submission rejected
 
-const FIREBASE_URL = 'https://firestore.googleapis.com/v1/projects/';
+const admin = require('firebase-admin');
+
+// Firestore via the Admin SDK (service account) — the security rules deny all
+// API-key access to oetConfig and wordSubmissions.
+let db;
+function getDb() {
+  if (db) return db;
+  if (!admin.apps.length) {
+    const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || '{}');
+    admin.initializeApp({ credential: admin.credential.cert(sa) });
+  }
+  db = admin.firestore();
+  return db;
+}
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -25,15 +38,11 @@ function authError() {
 exports.handler = async function(event) {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 204, headers: cors };
 
-  const firebaseProject = process.env.FIREBASE_PROJECT_ID;
-  const firebaseKey     = process.env.FIREBASE_API_KEY;
-  const adminToken      = process.env.ADMIN_TOKEN;
+  const adminToken = process.env.ADMIN_TOKEN;
 
-  if (!firebaseProject || !firebaseKey || !adminToken) {
+  if (!process.env.FIREBASE_SERVICE_ACCOUNT || !adminToken) {
     return { statusCode: 500, headers: cors, body: JSON.stringify({ error: 'Service not configured' }) };
   }
-
-  const BASE = `${FIREBASE_URL}${firebaseProject}/databases/(default)/documents`;
 
   // ── GET: list pending submissions ──
   if (event.httpMethod === 'GET') {
@@ -41,24 +50,20 @@ exports.handler = async function(event) {
     if (token !== adminToken) return authError();
 
     try {
-      const res = await fetch(
-        `${BASE}/wordSubmissions?key=${firebaseKey}&pageSize=50`
-      );
-      if (!res.ok) throw new Error('Firestore read failed');
-      const data = await res.json();
-      const docs = (data.documents || []).map(doc => {
-        const f = doc.fields || {};
+      const snap = await getDb().collection('wordSubmissions').where('status', '==', 'pending').limit(50).get();
+      const docs = snap.docs.map(d => {
+        const f = d.data();
         return {
-          id: doc.name.split('/').pop(),
-          userId:      f.userId?.stringValue,
-          listName:    f.listName?.stringValue,
-          words:       (f.words?.arrayValue?.values || []).map(v => v.stringValue),
-          originals:   (f.originals?.arrayValue?.values || []).map(v => v.stringValue),
-          status:      f.status?.stringValue,
-          submittedAt: f.submittedAt?.stringValue,
-          count:       f.count?.integerValue
+          id: d.id,
+          userId:      f.userId,
+          listName:    f.listName,
+          words:       f.words || [],
+          originals:   f.originals || [],
+          status:      f.status,
+          submittedAt: f.submittedAt,
+          count:       f.count
         };
-      }).filter(d => d.status === 'pending');
+      });
 
       return { statusCode: 200, headers: cors, body: JSON.stringify({ submissions: docs }) };
 
@@ -81,48 +86,28 @@ exports.handler = async function(event) {
     // ── Approve: add words to OET list ──
     if (action === 'approve' && Array.isArray(words) && words.length > 0) {
       try {
+        const firestore = getDb();
+        const listRef = firestore.collection('oetConfig').doc('wordList');
+
         // 1. Get existing OET word list
-        const listRes = await fetch(`${BASE}/oetConfig/wordList?key=${firebaseKey}`);
-        let existingWords = [];
-        if (listRes.ok) {
-          const listData = await listRes.json();
-          existingWords = (listData.fields?.words?.arrayValue?.values || []).map(v => v.stringValue);
-        }
+        const listSnap = await listRef.get();
+        const existingWords = listSnap.exists ? (listSnap.data().words || []) : [];
 
         // 2. Merge — deduplicate
         const merged = [...new Set([...existingWords, ...words.map(w => w.toLowerCase().trim())])];
 
         // 3. Update Firestore OET word list
-        const updateRes = await fetch(
-          `${BASE}/oetConfig/wordList?key=${firebaseKey}&updateMask.fieldPaths=words&updateMask.fieldPaths=lastUpdated`,
-          {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              fields: {
-                words: { arrayValue: { values: merged.map(w => ({ stringValue: w })) } },
-                lastUpdated: { stringValue: new Date().toISOString() },
-                count: { integerValue: merged.length.toString() }
-              }
-            })
-          }
-        );
-        if (!updateRes.ok) throw new Error('Failed to update OET word list');
+        await listRef.set({
+          words: merged,
+          lastUpdated: new Date().toISOString(),
+          count: merged.length
+        }, { merge: true });
 
         // 4. Mark submission as approved
-        await fetch(
-          `${BASE}/wordSubmissions/${docId}?key=${firebaseKey}&updateMask.fieldPaths=status&updateMask.fieldPaths=approvedAt`,
-          {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              fields: {
-                status: { stringValue: 'approved' },
-                approvedAt: { stringValue: new Date().toISOString() }
-              }
-            })
-          }
-        );
+        await firestore.collection('wordSubmissions').doc(docId).set({
+          status: 'approved',
+          approvedAt: new Date().toISOString()
+        }, { merge: true });
 
         return {
           statusCode: 200,
@@ -138,19 +123,10 @@ exports.handler = async function(event) {
     // ── Reject ──
     if (action === 'reject') {
       try {
-        await fetch(
-          `${BASE}/wordSubmissions/${docId}?key=${firebaseKey}&updateMask.fieldPaths=status&updateMask.fieldPaths=rejectedAt`,
-          {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              fields: {
-                status: { stringValue: 'rejected' },
-                rejectedAt: { stringValue: new Date().toISOString() }
-              }
-            })
-          }
-        );
+        await getDb().collection('wordSubmissions').doc(docId).set({
+          status: 'rejected',
+          rejectedAt: new Date().toISOString()
+        }, { merge: true });
         return { statusCode: 200, headers: cors, body: JSON.stringify({ success: true }) };
       } catch (e) {
         return { statusCode: 500, headers: cors, body: JSON.stringify({ error: e.message }) };

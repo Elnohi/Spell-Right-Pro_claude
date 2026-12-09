@@ -12,11 +12,26 @@
 //   Body: { words: ["word1", "word2", ...], userId: "uid", listName: "My List" }
 //   Response: { submitted: 5, duplicates: 3, invalid: 2 }
 
+const admin = require('firebase-admin');
+
 const ANTHROPIC_URL  = 'https://api.anthropic.com/v1/messages';
-const FIREBASE_URL   = 'https://firestore.googleapis.com/v1/projects/';
 const BATCH_SIZE     = 20;   // words per Claude call
 const MAX_WORDS      = 200;  // cap per submission
 const TIMEOUT_MS     = 25000;
+
+// Firestore via the Admin SDK (service account). The Firestore rules deny all
+// client/API-key access to oetConfig and wordSubmissions, so the REST + API key
+// approach used previously was rejected. Admin access bypasses the rules.
+let db;
+function getDb() {
+  if (db) return db;
+  if (!admin.apps.length) {
+    const sa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT || '{}');
+    admin.initializeApp({ credential: admin.credential.cert(sa) });
+  }
+  db = admin.firestore();
+  return db;
+}
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -48,9 +63,7 @@ exports.handler = async function(event) {
 
   // ── Check env vars ──
   const anthropicKey = process.env.ANTHROPIC_API_KEY;
-  const firebaseProject = process.env.FIREBASE_PROJECT_ID;
-  const firebaseKey = process.env.FIREBASE_API_KEY;
-  if (!anthropicKey || !firebaseProject || !firebaseKey) {
+  if (!anthropicKey || !process.env.FIREBASE_SERVICE_ACCOUNT) {
     return { statusCode: 500, headers: cors, body: JSON.stringify({ error: 'Service not configured' }) };
   }
 
@@ -60,13 +73,9 @@ exports.handler = async function(event) {
   // ── Fetch existing OET words from Firestore ──
   let existingWords = new Set();
   try {
-    const res = await fetch(
-      `${FIREBASE_URL}${firebaseProject}/databases/(default)/documents/oetConfig/wordList?key=${firebaseKey}`
-    );
-    if (res.ok) {
-      const data = await res.json();
-      const words = data.fields?.words?.arrayValue?.values || [];
-      words.forEach(v => existingWords.add(v.stringValue?.toLowerCase()));
+    const snap = await getDb().collection('oetConfig').doc('wordList').get();
+    if (snap.exists) {
+      (snap.data().words || []).forEach(w => existingWords.add(String(w).toLowerCase()));
     }
   } catch (e) {
     console.warn('Could not fetch existing OET words:', e.message);
@@ -169,36 +178,18 @@ Rules:
   const docId = `${userId}_${Date.now()}`;
 
   try {
-    const firestoreBody = {
-      fields: {
-        userId:    { stringValue: userId },
-        listName:  { stringValue: listName || 'unnamed' },
-        words:     { arrayValue: { values: newWords.map(w => ({ stringValue: w.british })) } },
-        originals: { arrayValue: { values: newWords.map(w => ({ stringValue: w.original })) } },
-        status:    { stringValue: 'pending' },
-        submittedAt: { stringValue: timestamp },
-        count:     { integerValue: newWords.length.toString() }
-      }
-    };
-
-    const res = await fetch(
-      `${FIREBASE_URL}${firebaseProject}/databases/(default)/documents/wordSubmissions/${docId}?key=${firebaseKey}`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(firestoreBody)
-      }
-    );
-
-    if (!res.ok) {
-      const err = await res.text();
-      console.error('Firestore write error:', err);
-      return { statusCode: 500, headers: cors, body: JSON.stringify({ error: 'Failed to save submissions' }) };
-    }
-
+    await getDb().collection('wordSubmissions').doc(docId).set({
+      userId,
+      listName:    listName || 'unnamed',
+      words:       newWords.map(w => w.british),
+      originals:   newWords.map(w => w.original),
+      status:      'pending',
+      submittedAt: timestamp,
+      count:       newWords.length
+    });
   } catch (e) {
-    console.error('Firestore error:', e.message);
-    return { statusCode: 500, headers: cors, body: JSON.stringify({ error: 'Database error' }) };
+    console.error('Firestore write error:', e.message);
+    return { statusCode: 500, headers: cors, body: JSON.stringify({ error: 'Failed to save submissions' }) };
   }
 
   return {
