@@ -913,6 +913,7 @@ app.post('/api/email/reengage', async (req, res) => {
   }
   if (req.body && req.body.email) {
     const { email, name } = req.body;
+    if (isSchoolStudentEmail(email)) return res.json({ success: true, sent: 0, skipped: 'blocked_or_school_domain' });
     try {
       await sendReengageEmail(email, name || email.split('@')[0]);
       return res.json({ success: true, sent: 1 });
@@ -943,6 +944,8 @@ app.post('/api/email/reengage', async (req, res) => {
       const { snap: premSnap } = await premiumEmailRef(user.email);
       if (premSnap.exists && premSnap.data().active) continue;
       if (user.reengageSent) continue;
+      // Same rule as save-lead/nurture: never send marketing mail to school-managed mailboxes that block external mail.
+      if (isSchoolStudentEmail(user.email)) { console.log(`📭 Re-engage skipped (blocked/school domain): ${user.email}`); continue; }
 
       // Skip users who also exist in freeLeads — the nurture sequence
       // (day 3/7/14) handles them with segment-aware copy. Without this
@@ -1071,7 +1074,18 @@ const LEAD_AUDIENCES = {
 // bounces. We still save the lead (practice works as normal) but send no marketing email to these addresses.
 function isSchoolStudentEmail(email) {
   const domain = String(email || "").toLowerCase().split("@")[1] || "";
-  return /student/.test(domain) || /(^|\.)k12\./.test(domain);
+  return /student/.test(domain) || /(^|\.)k12\./.test(domain) || isBlockedMarketingDomain(domain);
+}
+
+// Domains whose mail servers are known to reject ALL external mail (the bounce said so). Add more here, or set
+// MARKETING_BLOCKED_DOMAINS="a.org,b.edu" in the Cloud Run environment without a code change.
+const MARKETING_BLOCKED_DOMAINS = new Set(
+  ["stpetechristian.org"].concat(String(process.env.MARKETING_BLOCKED_DOMAINS || "").split(","))
+    .map(d => d.trim().toLowerCase()).filter(Boolean)
+);
+function isBlockedMarketingDomain(domain) {
+  const d = String(domain || "").toLowerCase();
+  return [...MARKETING_BLOCKED_DOMAINS].some(b => d === b || d.endsWith("." + b));
 }
 
 app.post("/api/save-lead", async (req, res) => {
